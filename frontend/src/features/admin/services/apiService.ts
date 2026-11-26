@@ -1089,8 +1089,43 @@ export interface WorkshopRegistrationData {
 export const applicationService = {
   async getAllApplications(): Promise<ApplicationData[]> {
     const { supabase } = await import('@/lib/supabase');
-    const { data, error } = await supabase.from('Application').select('*').order('createdAt', { ascending: false });
-    if (error) throw error;
+    
+    // 1. Attempt relational select with jobs and internships
+    let { data, error } = await supabase
+      .from('Application')
+      .select('*, job:Job(title), internship:Internship(title)')
+      .order('createdAt', { ascending: false });
+
+    if (error || !data) {
+      console.warn('Direct join on Application failed, attempting standalone lookup fallback:', error?.message);
+      const res = await supabase.from('Application').select('*').order('createdAt', { ascending: false });
+      if (res.error) throw res.error;
+      data = res.data;
+    }
+
+    // 2. Fetch Job and Internship title dictionary to guarantee accurate titles even with differing column naming
+    try {
+      const [jobsRes, internsRes] = await Promise.all([
+        supabase.from('Job').select('id, title'),
+        supabase.from('Internship').select('id, title')
+      ]);
+
+      const jobsMap = new Map((jobsRes.data || []).map((j: any) => [String(j.id), j.title]));
+      const internsMap = new Map((internsRes.data || []).map((i: any) => [String(i.id), i.title]));
+
+      data = (data || []).map((app: any) => {
+        const jId = String(app.jobId || app.job_id || '');
+        const iId = String(app.internshipId || app.internship_id || '');
+        return {
+          ...app,
+          job: app.job?.title ? app.job : (jId && jobsMap.has(jId) ? { title: jobsMap.get(jId) } : app.job),
+          internship: app.internship?.title ? app.internship : (iId && internsMap.has(iId) ? { title: internsMap.get(iId) } : app.internship)
+        };
+      });
+    } catch (lookupErr) {
+      console.warn('Failed to populate opportunity titles dictionary:', lookupErr);
+    }
+
     return data as any;
   },
   async updateApplicationStatus(id: string, status: string): Promise<ApplicationData> {
