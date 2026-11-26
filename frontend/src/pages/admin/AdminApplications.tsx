@@ -4,12 +4,14 @@ import type { ApplicationData, WorkshopRegistrationData } from '@/features/admin
 import { applicationService } from '@/features/admin/services/apiService';
 import { Card } from '@/components/ui';
 import { FileText, Eye, CheckCircle, XCircle } from 'lucide-react';
+import ResumePreviewModal from '@/features/admin/components/ResumePreviewModal';
 
 interface ResumeModalState {
   isOpen: boolean;
   url: string;
   applicantName: string;
   email: string;
+  phone?: string;
   opportunity: string;
 }
 
@@ -25,6 +27,7 @@ export default function AdminApplications() {
     url: '',
     applicantName: '',
     email: '',
+    phone: '',
     opportunity: ''
   });
 
@@ -66,53 +69,30 @@ export default function AdminApplications() {
     }
   };
 
-  // Convert Base64 data URI to Blob URL so iframe renders PDF inline without triggering download
-  function dataUriToBlobUrl(dataUri: string): string {
-    try {
-      const parts = dataUri.split(';base64,');
-      if (parts.length === 2) {
-        const contentType = parts[0].replace('data:', '') || 'application/pdf';
-        const byteCharacters = atob(parts[1]);
-        const byteNumbers = new Array(byteCharacters.length);
-        for (let i = 0; i < byteCharacters.length; i++) {
-          byteNumbers[i] = byteCharacters.charCodeAt(i);
-        }
-        const byteArray = new Uint8Array(byteNumbers);
-        const blob = new Blob([byteArray], { type: contentType });
-        return URL.createObjectURL(blob);
-      }
-    } catch (err) {
-      console.warn('Failed to convert data URI to blob URL:', err);
-    }
-    return dataUri;
-  }
-
   // Opens the resume directly inside the modal preview
   const handleViewResume = async (app: ApplicationData) => {
-    if (!app.resumeUrl) {
+    const rawResume = app.resumeUrl || (app as any).resume_url;
+    if (!rawResume) {
       alert('No resume attached.');
       return;
     }
 
-    let finalUrl = app.resumeUrl;
+    let finalUrl = rawResume;
 
-    if (finalUrl.startsWith('data:')) {
-      finalUrl = dataUriToBlobUrl(finalUrl);
-    } else if (!finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
-      const fileName = finalUrl.split('/').pop();
-      if (fileName) {
-        try {
-          const { supabase } = await import('@/lib/supabase');
-          const { data: pubData } = supabase.storage.from('public-media').getPublicUrl(fileName);
-          if (pubData?.publicUrl) {
-            finalUrl = pubData.publicUrl;
-          } else {
-            const { data: signData } = await supabase.storage.from('application-documents').createSignedUrl(fileName, 300);
-            if (signData?.signedUrl) finalUrl = signData.signedUrl;
-          }
-        } catch (err) {
-          console.warn('Failed to resolve storage URL:', err);
+    // If it's a storage relative path or file name (neither http nor data URI nor offline)
+    if (!finalUrl.startsWith('data:') && !finalUrl.startsWith('http://') && !finalUrl.startsWith('https://') && !finalUrl.startsWith('attached_offline:')) {
+      const cleanPath = finalUrl.replace(/^\/+/, '');
+      try {
+        const { supabase } = await import('@/lib/supabase');
+        const { data: pubData } = supabase.storage.from('public-media').getPublicUrl(cleanPath);
+        if (pubData?.publicUrl) {
+          finalUrl = pubData.publicUrl;
+        } else {
+          const { data: signData } = await supabase.storage.from('application-documents').createSignedUrl(cleanPath, 3600);
+          if (signData?.signedUrl) finalUrl = signData.signedUrl;
         }
+      } catch (err) {
+        console.warn('Failed to resolve storage URL:', err);
       }
     }
 
@@ -121,6 +101,7 @@ export default function AdminApplications() {
       url: finalUrl,
       applicantName: app.name,
       email: app.email,
+      phone: app.phone,
       opportunity: app.internship?.title || app.job?.title || (app.type === 'GENERAL' ? 'General Application' : 'Application')
     });
   };
@@ -204,7 +185,7 @@ export default function AdminApplications() {
                       </select>
                     </td>
                     <td className="px-6 py-4 text-right">
-                      {app.resumeUrl && (
+                      {(app.resumeUrl || (app as any).resume_url) && (
                         <button 
                           type="button"
                           onClick={() => handleViewResume(app)} 
@@ -240,7 +221,7 @@ export default function AdminApplications() {
                       </select>
                     </td>
                     <td className="px-6 py-4 text-right">
-                      {app.resumeUrl && (
+                      {(app.resumeUrl || (app as any).resume_url) && (
                         <button 
                           type="button"
                           onClick={() => handleViewResume(app)} 
@@ -276,7 +257,7 @@ export default function AdminApplications() {
                       </select>
                     </td>
                     <td className="px-6 py-4 text-right">
-                      {app.resumeUrl && (
+                      {(app.resumeUrl || (app as any).resume_url) && (
                         <button 
                           type="button"
                           onClick={() => handleViewResume(app)} 
@@ -335,58 +316,16 @@ export default function AdminApplications() {
         )}
       </Card>
 
-      {/* In-App Resume Preview Modal (Shows resume directly without downloading) */}
-      {resumeModal.isOpen && (
-        <div 
-          className="fixed inset-0 z-[9999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
-          onClick={() => setResumeModal(prev => ({ ...prev, isOpen: false }))}
-        >
-          <div 
-            className="bg-[var(--bg-primary)] border border-[var(--border-strong)] rounded-2xl w-full max-w-5xl h-[90vh] flex flex-col shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Modal Header */}
-            <div className="px-6 py-4 border-b border-[var(--border-strong)] flex items-center justify-between bg-[var(--surface-secondary)]">
-              <div>
-                <h3 className="font-bold text-lg text-[var(--text-primary)] flex items-center gap-2">
-                  <FileText className="text-[var(--color-brand)]" size={20} />
-                  Resume — {resumeModal.applicantName}
-                </h3>
-                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                  {resumeModal.email} • {resumeModal.opportunity}
-                </p>
-              </div>
-              <div className="flex items-center gap-3">
-                <a 
-                  href={resumeModal.url} 
-                  target="_blank" 
-                  rel="noopener noreferrer"
-                  className="px-3 py-1.5 text-xs font-bold rounded-lg bg-[var(--surface-tertiary)] hover:bg-[var(--surface-secondary)] text-[var(--text-primary)] border border-[var(--border-strong)] flex items-center gap-1.5 transition-colors"
-                >
-                  <Eye size={14} /> Open in New Tab
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setResumeModal(prev => ({ ...prev, isOpen: false }))}
-                  className="p-1 rounded-lg text-[var(--text-secondary)] hover:text-red-500 hover:bg-[var(--surface-tertiary)] transition-colors cursor-pointer"
-                  title="Close Preview"
-                >
-                  <XCircle size={24} />
-                </button>
-              </div>
-            </div>
-
-            {/* Modal Content: Full-view iframe displaying resume directly */}
-            <div className="flex-1 w-full bg-[var(--surface-secondary)] p-3 overflow-hidden">
-              <iframe
-                src={resumeModal.url}
-                className="w-full h-full border border-[var(--border-strong)] rounded-xl bg-white shadow-inner"
-                title={`Resume - ${resumeModal.applicantName}`}
-              />
-            </div>
-          </div>
-        </div>
-      )}
+      {/* In-App Resume Preview Modal (HTML5 Canvas + PDF.js + Image display - 100% Download-Free) */}
+      <ResumePreviewModal
+        isOpen={resumeModal.isOpen}
+        onClose={() => setResumeModal(prev => ({ ...prev, isOpen: false }))}
+        resumeUrl={resumeModal.url}
+        applicantName={resumeModal.applicantName}
+        email={resumeModal.email}
+        phone={resumeModal.phone}
+        opportunity={resumeModal.opportunity}
+      />
     </div>
   );
 }

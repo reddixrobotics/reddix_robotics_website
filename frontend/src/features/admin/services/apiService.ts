@@ -1116,8 +1116,11 @@ export const applicationService = {
       data = (data || []).map((app: any) => {
         const jId = String(app.jobId || app.job_id || '');
         const iId = String(app.internshipId || app.internship_id || '');
+        const rUrl = app.resumeUrl || app.resume_url || '';
         return {
           ...app,
+          resumeUrl: rUrl,
+          resume_url: rUrl,
           job: app.job?.title ? app.job : (jId && jobsMap.has(jId) ? { title: jobsMap.get(jId) } : app.job),
           internship: app.internship?.title ? app.internship : (iId && internsMap.has(iId) ? { title: internsMap.get(iId) } : app.internship)
         };
