@@ -22,8 +22,8 @@ if (!supabaseUrl || !supabaseAnonKey) {
  * Safe to use in React components.
  */
 export const supabase: SupabaseClient = createClient(
-  supabaseUrl || 'https://oggviielodqpznplcgym.supabase.co',
-  supabaseAnonKey || 'sb_publishable_1IsDIHN41WgFGuSSQ7tisg_51viMlV5',
+  supabaseUrl || 'https://lxlkxbrtvnapqhoanarp.supabase.co',
+  supabaseAnonKey || 'sb_publishable_NYnZV8lyB7rfZXgLcgpWnw_iQBwP_n-',
   {
     auth: {
       autoRefreshToken: true,
