@@ -43,13 +43,18 @@ export default function AdminApplications() {
   });
 
   // Toast feedback state
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'info' | 'error' } | null>(null);
+  const [toast, setToast] = useState<{ 
+    message: string; 
+    type: 'success' | 'info' | 'error' | 'warning';
+    actionUrl?: string;
+    actionLabel?: string;
+  } | null>(null);
 
-  const showToast = (message: string, type: 'success' | 'info' | 'error' = 'success') => {
-    setToast({ message, type });
+  const showToast = (message: string, type: 'success' | 'info' | 'error' | 'warning' = 'success', actionUrl?: string, actionLabel?: string) => {
+    setToast({ message, type, actionUrl, actionLabel });
     setTimeout(() => {
       setToast(null);
-    }, 4500);
+    }, 7000);
   };
 
   useEffect(() => {
@@ -108,10 +113,12 @@ export default function AdminApplications() {
           opportunity
         });
 
-        if (emailRes.success) {
+        if (emailRes.isMock) {
+          showToast(`Candidate marked as Pass! Server key (RESEND_API_KEY) not active on Supabase.`, 'warning', emailRes.gmailUrl, 'Send via Gmail');
+        } else if (emailRes.success) {
           showToast(`Passed! Selection email sent to ${app.email}.`, 'success');
         } else {
-          showToast(`Status updated to Pass. Email note: ${emailRes.message}`, 'info');
+          showToast(`Status updated to Pass.`, 'info', emailRes.gmailUrl, 'Send via Gmail');
         }
       } catch (err: any) {
         console.error('Failed to update status to Pass:', err);
@@ -231,12 +238,25 @@ export default function AdminApplications() {
             ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-200' 
             : toast.type === 'error'
             ? 'bg-red-950/90 border-red-500/50 text-red-200'
+            : toast.type === 'warning'
+            ? 'bg-amber-950/90 border-amber-500/50 text-amber-200'
             : 'bg-blue-950/90 border-blue-500/50 text-blue-200'
         }`}>
           {toast.type === 'success' && <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />}
           {toast.type === 'error' && <AlertCircle size={16} className="text-red-400 shrink-0" />}
+          {toast.type === 'warning' && <AlertCircle size={16} className="text-amber-400 shrink-0" />}
           {toast.type === 'info' && <CheckCircle size={16} className="text-blue-400 shrink-0" />}
           <span>{toast.message}</span>
+          {toast.actionUrl && (
+            <a
+              href={toast.actionUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="ml-2 px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-xs flex items-center gap-1 shadow-md transition-all cursor-pointer whitespace-nowrap"
+            >
+              <FileText size={12} /> {toast.actionLabel || 'Open in Gmail'} &rarr;
+            </a>
+          )}
         </div>
       )}
 

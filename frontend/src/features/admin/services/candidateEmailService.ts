@@ -22,11 +22,29 @@ export interface CandidateRejectionPayload {
   opportunity: string;
 }
 
+export interface EmailDispatchResult {
+  success: boolean;
+  isMock: boolean;
+  message: string;
+  gmailUrl: string;
+  mailtoUrl: string;
+  subject: string;
+  body: string;
+}
+
+export function buildGmailComposeUrl(to: string, subject: string, body: string): string {
+  return `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(to)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+
+export function buildMailtoUrl(to: string, subject: string, body: string): string {
+  return `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+
 export const candidateEmailService = {
   /**
    * Sends an official interview invitation with date, time, and meeting link.
    */
-  async sendInterviewInvitation(payload: InterviewSchedulePayload): Promise<{ success: boolean; message: string }> {
+  async sendInterviewInvitation(payload: InterviewSchedulePayload): Promise<EmailDispatchResult> {
     const { applicantName, email, opportunity, date, time, meetingLink, notes } = payload;
     
     // Format human-friendly date
@@ -115,8 +133,7 @@ export const candidateEmailService = {
 </html>
     `;
 
-    const text = `
-Dear ${applicantName},
+    const text = `Dear ${applicantName},
 
 Thank you for applying for the ${opportunity} position at Reddix Robotics. We are pleased to invite you for an interview!
 
@@ -126,31 +143,53 @@ Interview Details:
 - Time: ${time} IST
 - Meeting Link: ${meetingLink}
 
-${notes ? `Note from the team: ${notes}\n` : ''}
-Please join the meeting link on time. We look forward to speaking with you!
+${notes ? `Note from the team: ${notes}\n\n` : ''}Please join the meeting link on time. We look forward to speaking with you!
 
 Warm regards,
-Reddix Robotics Team
-    `;
+Talent Acquisition Team
+Reddix Robotics Private Limited
+Kukatpally, Hyderabad, Telangana`;
+
+    const gmailUrl = buildGmailComposeUrl(email, subject, text);
+    const mailtoUrl = buildMailtoUrl(email, subject, text);
 
     try {
       const { data, error } = await supabase.functions.invoke('send-email', {
         body: { to: email, subject, html, text }
       });
-      if (error) {
-        console.warn('send-email function error:', error);
-      }
-      return { success: !error, message: error ? error.message : 'Interview invitation sent successfully' };
+
+      const isMock = Boolean(data?.isMock);
+      const isSuccess = !error && Boolean(data?.success) && !isMock;
+
+      return { 
+        success: isSuccess, 
+        isMock,
+        message: isMock 
+          ? 'Server email key (RESEND_API_KEY) is not configured in Supabase secrets.' 
+          : (error ? error.message : 'Interview invitation sent successfully'),
+        gmailUrl,
+        mailtoUrl,
+        subject,
+        body: text
+      };
     } catch (err: any) {
       console.warn('Failed to invoke send-email function:', err);
-      return { success: false, message: err.message || 'Failed to send email' };
+      return { 
+        success: false, 
+        isMock: true,
+        message: err.message || 'Failed to send email',
+        gmailUrl,
+        mailtoUrl,
+        subject,
+        body: text
+      };
     }
   },
 
   /**
    * Sends an automatic congratulatory selection email when candidate passes.
    */
-  async sendPassNotification(payload: CandidatePassPayload): Promise<{ success: boolean; message: string }> {
+  async sendPassNotification(payload: CandidatePassPayload): Promise<EmailDispatchResult> {
     const { applicantName, email, opportunity } = payload;
     const subject = `Congratulations! You have passed the selection process - Reddix Robotics`;
 
@@ -212,8 +251,7 @@ Reddix Robotics Team
 </html>
     `;
 
-    const text = `
-Dear ${applicantName},
+    const text = `Dear ${applicantName},
 
 Congratulations! We are delighted to inform you that you have successfully passed the selection and evaluation process for the ${opportunity} position at Reddix Robotics!
 
@@ -222,27 +260,49 @@ Our HR and administration team will follow up shortly with your official documen
 Congratulations once again!
 
 Warm regards,
-Reddix Robotics Team
-    `;
+Talent Acquisition & Leadership Team
+Reddix Robotics Private Limited
+Kukatpally, Hyderabad, Telangana`;
+
+    const gmailUrl = buildGmailComposeUrl(email, subject, text);
+    const mailtoUrl = buildMailtoUrl(email, subject, text);
 
     try {
       const { data, error } = await supabase.functions.invoke('send-email', {
         body: { to: email, subject, html, text }
       });
-      if (error) {
-        console.warn('send-email function error:', error);
-      }
-      return { success: !error, message: error ? error.message : 'Selection notification sent successfully' };
+      const isMock = Boolean(data?.isMock);
+      const isSuccess = !error && Boolean(data?.success) && !isMock;
+
+      return { 
+        success: isSuccess, 
+        isMock,
+        message: isMock 
+          ? 'Server email key (RESEND_API_KEY) is not configured in Supabase secrets.' 
+          : (error ? error.message : 'Selection notification sent successfully'),
+        gmailUrl,
+        mailtoUrl,
+        subject,
+        body: text
+      };
     } catch (err: any) {
       console.warn('Failed to invoke send-email function:', err);
-      return { success: false, message: err.message || 'Failed to send email' };
+      return { 
+        success: false, 
+        isMock: true,
+        message: err.message || 'Failed to send email',
+        gmailUrl,
+        mailtoUrl,
+        subject,
+        body: text
+      };
     }
   },
 
   /**
    * Sends polite status update email if candidate is not selected.
    */
-  async sendRejectionNotification(payload: CandidateRejectionPayload): Promise<{ success: boolean; message: string }> {
+  async sendRejectionNotification(payload: CandidateRejectionPayload): Promise<EmailDispatchResult> {
     const { applicantName, email, opportunity } = payload;
     const subject = `Application Update: ${opportunity} - Reddix Robotics`;
 
@@ -288,25 +348,45 @@ Reddix Robotics Team
 </html>
     `;
 
-    const text = `
-Dear ${applicantName},
+    const text = `Dear ${applicantName},
 
 Thank you for applying for the ${opportunity} position at Reddix Robotics. After careful consideration, we have decided to move forward with other candidates whose profiles align more closely with our current requirements.
 
 We appreciate your interest and wish you the very best in your career pursuits.
 
 Sincerely,
-Reddix Robotics Recruitment Team
-    `;
+Reddix Robotics Recruitment Team`;
+
+    const gmailUrl = buildGmailComposeUrl(email, subject, text);
+    const mailtoUrl = buildMailtoUrl(email, subject, text);
 
     try {
       const { data, error } = await supabase.functions.invoke('send-email', {
         body: { to: email, subject, html, text }
       });
-      return { success: !error, message: error ? error.message : 'Rejection notification sent' };
+      const isMock = Boolean(data?.isMock);
+      const isSuccess = !error && Boolean(data?.success) && !isMock;
+
+      return { 
+        success: isSuccess, 
+        isMock,
+        message: isMock ? 'Server email key is not configured.' : (error ? error.message : 'Rejection notification sent'),
+        gmailUrl,
+        mailtoUrl,
+        subject,
+        body: text
+      };
     } catch (err: any) {
       console.warn('Failed to invoke send-email function:', err);
-      return { success: false, message: err.message || 'Failed to send email' };
+      return { 
+        success: false, 
+        isMock: true,
+        message: err.message || 'Failed to send email',
+        gmailUrl,
+        mailtoUrl,
+        subject,
+        body: text
+      };
     }
   }
 };

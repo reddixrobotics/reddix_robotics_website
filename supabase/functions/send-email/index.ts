@@ -80,21 +80,26 @@ serve(async (req) => {
     const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY')
     if (!RESEND_API_KEY) {
       // Safe development/test mock
-      console.log('Test Mode / Mock Email Sent:', { to, subject })
-      return new Response(JSON.stringify({ success: true, message: 'Mock email sent successfully' }), {
+      console.log('Test Mode / Mock Email Sent (RESEND_API_KEY missing):', { to, subject })
+      return new Response(JSON.stringify({ 
+        success: false, 
+        isMock: true, 
+        message: 'RESEND_API_KEY is not configured in Supabase Edge Function secrets. Email was not delivered to inbox.' 
+      }), {
         status: 200,
         headers: { ...cors, 'Content-Type': 'application/json' },
       })
     }
 
-    const res = await fetch('https://api.resend.com/emails', {
+    let fromEmail = Deno.env.get('RESEND_FROM_EMAIL') || 'Reddix Robotics <noreply@reddixrobotics.com>'
+    let res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${RESEND_API_KEY}`,
       },
       body: JSON.stringify({
-        from: 'Reddix Robotics <noreply@reddixrobotics.com>',
+        from: fromEmail,
         to,
         subject,
         html: html || text,
@@ -102,8 +107,28 @@ serve(async (req) => {
     })
 
     if (!res.ok) {
-      const err = await res.text()
-      throw new Error(`Email provider error: ${err}`)
+      const errText = await res.text()
+      // If custom domain is not yet verified in Resend, retry with onboarding@resend.dev
+      if (errText.includes('domain') || errText.includes('verify') || errText.includes('verification')) {
+        console.warn('Custom domain unverified in Resend, retrying with onboarding@resend.dev:', errText)
+        res = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${RESEND_API_KEY}`,
+          },
+          body: JSON.stringify({
+            from: 'Reddix Robotics <onboarding@resend.dev>',
+            to,
+            subject,
+            html: html || text,
+          }),
+        })
+      }
+      if (!res.ok) {
+        const finalErr = await res.text()
+        throw new Error(`Email provider error: ${finalErr}`)
+      }
     }
 
     const data = await res.json()
