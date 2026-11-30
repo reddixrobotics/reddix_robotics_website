@@ -13,6 +13,7 @@ export default function GeneralApplicationPage() {
     name: '',
     email: '',
     phone: '',
+    location: '',
     linkedinUrl: '',
     areaOfInterest: '',
     message: ''
@@ -88,6 +89,7 @@ export default function GeneralApplicationPage() {
         name: formData.name.trim(),
         email: formData.email.trim(),
         phone: formData.phone.trim(),
+        location: formData.location.trim() || 'Hyderabad, Telangana',
         resumeUrl,
         coverLetter: combinedCoverLetter,
         status: 'RECEIVED',
@@ -106,6 +108,7 @@ export default function GeneralApplicationPage() {
           name: formData.name.trim(),
           email: formData.email.trim(),
           phone: formData.phone.trim(),
+          location: formData.location.trim() || 'Hyderabad, Telangana',
           resume_url: resumeUrl,
           cover_letter: combinedCoverLetter,
           status: 'RECEIVED',
@@ -114,6 +117,12 @@ export default function GeneralApplicationPage() {
         };
         const retryRes = await supabase.from('Application').insert(snakePayload);
         dbError = retryRes.error;
+      }
+
+      if (dbError && dbError.message?.includes('location')) {
+        delete primaryPayload.location;
+        const res3 = await supabase.from('Application').insert(primaryPayload);
+        dbError = res3.error;
       }
 
       if (dbError) throw dbError;
@@ -158,6 +167,7 @@ export default function GeneralApplicationPage() {
           <InputField label="Full Name" required value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} disabled={hasApplied} />
           <InputField label="Email" type="email" required value={formData.email} onChange={e => setFormData({ ...formData, email: e.target.value })} disabled={hasApplied} />
           <InputField label="Phone" type="tel" required value={formData.phone} onChange={e => setFormData({ ...formData, phone: e.target.value })} disabled={hasApplied} />
+          <InputField label="Current City / Location" placeholder="e.g. Hyderabad, Telangana" value={formData.location} onChange={e => setFormData({ ...formData, location: e.target.value })} disabled={hasApplied} />
           <InputField label="Resume" type="file" required onChange={e => {
             const target = e.target as HTMLInputElement;
             if (target.files && target.files[0]) setResumeFile(target.files[0]);

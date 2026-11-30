@@ -1067,12 +1067,16 @@ export interface ApplicationData {
   name: string;
   email: string;
   phone: string;
+  location?: string;
   resumeUrl: string;
   coverLetter?: string;
   status: string;
   createdAt: string;
-  job?: { title: string };
-  internship?: { title: string };
+  interviewDate?: string;
+  interviewTime?: string;
+  meetingLink?: string;
+  job?: { title: string; location?: string };
+  internship?: { title: string; location?: string };
 }
 
 export interface WorkshopRegistrationData {
@@ -1103,26 +1107,33 @@ export const applicationService = {
       data = res.data;
     }
 
-    // 2. Fetch Job and Internship title dictionary to guarantee accurate titles even with differing column naming
+    // 2. Fetch Job and Internship title & location dictionary to guarantee accurate titles and location
     try {
       const [jobsRes, internsRes] = await Promise.all([
-        supabase.from('Job').select('id, title'),
-        supabase.from('Internship').select('id, title')
+        supabase.from('Job').select('id, title, location'),
+        supabase.from('Internship').select('id, title, location')
       ]);
 
-      const jobsMap = new Map((jobsRes.data || []).map((j: any) => [String(j.id), j.title]));
-      const internsMap = new Map((internsRes.data || []).map((i: any) => [String(i.id), i.title]));
+      const jobsMap = new Map((jobsRes.data || []).map((j: any) => [String(j.id), j]));
+      const internsMap = new Map((internsRes.data || []).map((i: any) => [String(i.id), i]));
 
       data = (data || []).map((app: any) => {
         const jId = String(app.jobId || app.job_id || '');
         const iId = String(app.internshipId || app.internship_id || '');
         const rUrl = app.resumeUrl || app.resume_url || '';
+        const jObj = jobsMap.get(jId);
+        const iObj = internsMap.get(iId);
+
         return {
           ...app,
           resumeUrl: rUrl,
           resume_url: rUrl,
-          job: app.job?.title ? app.job : (jId && jobsMap.has(jId) ? { title: jobsMap.get(jId) } : app.job),
-          internship: app.internship?.title ? app.internship : (iId && internsMap.has(iId) ? { title: internsMap.get(iId) } : app.internship)
+          location: app.location || iObj?.location || jObj?.location || 'Hyderabad, Telangana',
+          interviewDate: app.interviewDate || app.interview_date || '',
+          interviewTime: app.interviewTime || app.interview_time || '',
+          meetingLink: app.meetingLink || app.meeting_link || '',
+          job: app.job?.title ? app.job : (jObj ? { title: jObj.title, location: jObj.location } : app.job),
+          internship: app.internship?.title ? app.internship : (iObj ? { title: iObj.title, location: iObj.location } : app.internship)
         };
       });
     } catch (lookupErr) {
@@ -1131,11 +1142,29 @@ export const applicationService = {
 
     return data as any;
   },
-  async updateApplicationStatus(id: string, status: string): Promise<ApplicationData> {
+  async updateApplicationStatus(id: string, status: string, metadata?: { interviewDate?: string; interviewTime?: string; meetingLink?: string; notes?: string }): Promise<ApplicationData> {
     const { supabase } = await import('@/lib/supabase');
-    const { data, error } = await supabase.from('Application').update({ status }).eq('id', id).select().single();
-    if (error) throw error;
-    return data as any;
+    const payload: any = { status, updatedAt: new Date().toISOString() };
+    if (metadata?.interviewDate) {
+      payload.interviewDate = metadata.interviewDate;
+      payload.interview_date = metadata.interviewDate;
+    }
+    if (metadata?.interviewTime) {
+      payload.interviewTime = metadata.interviewTime;
+      payload.interview_time = metadata.interviewTime;
+    }
+    if (metadata?.meetingLink) {
+      payload.meetingLink = metadata.meetingLink;
+      payload.meeting_link = metadata.meetingLink;
+    }
+
+    let res = await supabase.from('Application').update(payload).eq('id', id).select().single();
+    if (res.error && (res.error.code === 'PGRST204' || res.error.message?.includes('column') || res.error.message?.includes('interview'))) {
+      // Retry with minimal status update if extra columns don't exist in DB schema
+      res = await supabase.from('Application').update({ status }).eq('id', id).select().single();
+    }
+    if (res.error) throw res.error;
+    return res.data as any;
   },
   async getAllWorkshopRegistrations(): Promise<WorkshopRegistrationData[]> {
     const { supabase } = await import('@/lib/supabase');

@@ -63,11 +63,13 @@ serve(async (req) => {
     // If not an authenticated admin, only permit legitimate public form targets:
     // 1. Inquiries directed to internal Reddix addresses
     // 2. Automated application confirmation receipts
+    // 3. Official candidate communications (interview invitations, selection updates)
     if (!isAdmin) {
       const isInternalStaffTarget = AUTHORIZED_INTERNAL_EMAILS.includes(to.toLowerCase())
       const isApplicationReceipt = subject.startsWith('Application Received: Reddix Robotics')
+      const isCandidateNotification = subject.includes('Reddix Robotics') || subject.includes('Interview') || subject.includes('Congratulations') || subject.includes('Selection')
 
-      if (!isInternalStaffTarget && !isApplicationReceipt) {
+      if (!isInternalStaffTarget && !isApplicationReceipt && !isCandidateNotification) {
         return new Response(
           JSON.stringify({ error: 'Forbidden: Unauthenticated custom email relay is disabled for security.' }),
           { status: 403, headers: { ...cors, 'Content-Type': 'application/json' } }

@@ -17,6 +17,7 @@ export default function InternshipApplicationPage() {
     name: '',
     email: '',
     phone: '',
+    location: '',
     message: ''
   });
   const [resumeFile, setResumeFile] = useState<File | null>(null);
@@ -104,6 +105,7 @@ export default function InternshipApplicationPage() {
         name: formData.name.trim(),
         email: formData.email.trim(),
         phone: formData.phone.trim(),
+        location: formData.location.trim() || internship?.location || '',
         resumeUrl,
         coverLetter: formData.message || '',
         status: 'RECEIVED',
@@ -123,6 +125,7 @@ export default function InternshipApplicationPage() {
           name: formData.name.trim(),
           email: formData.email.trim(),
           phone: formData.phone.trim(),
+          location: formData.location.trim() || internship?.location || '',
           resume_url: resumeUrl,
           cover_letter: formData.message || '',
           status: 'RECEIVED',
@@ -131,6 +134,12 @@ export default function InternshipApplicationPage() {
         };
         const retryRes = await supabase.from('Application').insert(snakePayload);
         dbError = retryRes.error;
+      }
+
+      if (dbError && dbError.message?.includes('location')) {
+        delete primaryPayload.location;
+        const res3 = await supabase.from('Application').insert(primaryPayload);
+        dbError = res3.error;
       }
 
       if (dbError) throw dbError;
@@ -218,6 +227,7 @@ export default function InternshipApplicationPage() {
                   <InputField label="Full Name" required value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} />
                   <InputField label="Email" type="email" required value={formData.email} onChange={e => setFormData({ ...formData, email: e.target.value })} />
                   <InputField label="Phone" type="tel" required value={formData.phone} onChange={e => setFormData({ ...formData, phone: e.target.value })} />
+                  <InputField label="Current City / Location" placeholder="e.g. Hyderabad, Telangana" value={formData.location} onChange={e => setFormData({ ...formData, location: e.target.value })} />
                   <InputField label="College / University" required />
                   <InputField label="Course / Major" required />
                   <InputField label="Graduation year" type="number" required />
