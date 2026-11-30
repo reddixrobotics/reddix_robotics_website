@@ -1090,6 +1090,23 @@ export interface WorkshopRegistrationData {
   workshop?: { title: string };
 }
 
+function toDbApplicationStatus(status: string): string {
+  const s = (status || '').toUpperCase().trim();
+  if (s === 'SCHEDULE_INTERVIEW' || s === 'INTERVIEWING' || s === 'INTERVIEW_SCHEDULED') {
+    return 'INTERVIEW_SCHEDULED';
+  }
+  if (s === 'PASS' || s === 'PASSED' || s === 'ACCEPTED' || s === 'OFFERED') {
+    return 'OFFERED';
+  }
+  if (s === 'REJECTED' || s === 'REJECT') {
+    return 'REJECTED';
+  }
+  if (s === 'REVIEWING' || s === 'UNDER_REVIEW') {
+    return 'UNDER_REVIEW';
+  }
+  return 'RECEIVED';
+}
+
 export const applicationService = {
   async getAllApplications(): Promise<ApplicationData[]> {
     const { supabase } = await import('@/lib/supabase');
@@ -1144,7 +1161,8 @@ export const applicationService = {
   },
   async updateApplicationStatus(id: string, status: string, metadata?: { interviewDate?: string; interviewTime?: string; meetingLink?: string; notes?: string }): Promise<ApplicationData> {
     const { supabase } = await import('@/lib/supabase');
-    const payload: any = { status, updatedAt: new Date().toISOString() };
+    const dbStatus = toDbApplicationStatus(status);
+    const payload: any = { status: dbStatus, updatedAt: new Date().toISOString() };
     if (metadata?.interviewDate) {
       payload.interviewDate = metadata.interviewDate;
       payload.interview_date = metadata.interviewDate;
@@ -1161,8 +1179,14 @@ export const applicationService = {
     let res = await supabase.from('Application').update(payload).eq('id', id).select().single();
     if (res.error && (res.error.code === 'PGRST204' || res.error.message?.includes('column') || res.error.message?.includes('interview'))) {
       // Retry with minimal status update if extra columns don't exist in DB schema
+      res = await supabase.from('Application').update({ status: dbStatus }).eq('id', id).select().single();
+    }
+
+    // Secondary fallback: if database enum uses original literal status
+    if (res.error && res.error.code === '22P02') {
       res = await supabase.from('Application').update({ status }).eq('id', id).select().single();
     }
+
     if (res.error) throw res.error;
     return res.data as any;
   },

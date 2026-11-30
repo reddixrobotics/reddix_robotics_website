@@ -77,7 +77,7 @@ export default function AdminApplications() {
   const getStatusValue = (status: string) => {
     const s = (status || '').toUpperCase();
     if (s === 'SCHEDULE_INTERVIEW' || s === 'INTERVIEWING' || s === 'INTERVIEW_SCHEDULED') return 'SCHEDULE_INTERVIEW';
-    if (s === 'PASSED' || s === 'ACCEPTED') return 'PASSED';
+    if (s === 'PASSED' || s === 'ACCEPTED' || s === 'OFFERED') return 'PASSED';
     if (s === 'REJECTED') return 'REJECTED';
     return 'RECEIVED';
   };
