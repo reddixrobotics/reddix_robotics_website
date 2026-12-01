@@ -4,7 +4,7 @@ import { ROUTES } from '@/routes/routePaths';
 import { 
   LayoutDashboard, Building, Users, Map, Briefcase, Package, Tags, 
   ShoppingCart, CreditCard, GraduationCap, School, BookOpen, 
-  FileText, HardHat, UserCircle, MessageSquare, Settings, LogOut, Video, Shield
+  FileText, HardHat, UserCircle, MessageSquare, Settings, LogOut, Video, Shield, Mail
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { dashboardService } from '@/features/admin/services/apiService';
@@ -31,6 +31,7 @@ const hrNav = [
   { name: 'Workshops', href: ROUTES.ADMIN_WORKSHOPS, icon: BookOpen },
   { name: 'Workshop Media', href: ROUTES.ADMIN_WORKSHOP_MEDIA, icon: Video },
   { name: 'Applications', href: ROUTES.ADMIN_APPLICATIONS, icon: FileText },
+  { name: 'Email History', href: ROUTES.ADMIN_EMAIL_HISTORY, icon: Mail },
 ];
 
 const systemNav = [

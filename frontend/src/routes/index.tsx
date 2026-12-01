@@ -228,6 +228,7 @@ export const router = createBrowserRouter([
           { path: 'payments', element: withSuspense(AdminPayments) },
           { path: 'internships', element: withSuspense(AdminInternships) },
           { path: 'applications', element: withSuspense(AdminApplications) },
+          { path: 'email-history', element: <Suspense fallback={<PageLoader />}><AdminApplications defaultTab="EMAIL_HISTORY" /></Suspense> },
           { path: 'users', element: withSuspense(AdminUsers) },
             { path: 'lms', element: withSuspense(AdminLMS) },
           { path: 'course-builder', element: withSuspense(AdminCourseBuilder) },

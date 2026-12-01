@@ -53,6 +53,7 @@ export const ROUTES = {
   ADMIN_WORKSHOPS: '/admin/workshops',
   ADMIN_WORKSHOP_MEDIA: '/admin/workshop-media',
   ADMIN_APPLICATIONS: '/admin/applications',
+  ADMIN_EMAIL_HISTORY: '/admin/email-history',
   ADMIN_USERS: '/admin/users',
   ADMIN_ADMINS: '/admin/admins',
   ADMIN_TEACHERS: '/admin/teachers',
