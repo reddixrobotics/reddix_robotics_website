@@ -17,14 +17,53 @@ function getCorsHeaders(req: Request) {
   }
 }
 
+function jsonResponse(body: Record<string, unknown>, status: number, cors: Record<string, string>) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...cors, 'Content-Type': 'application/json' },
+  })
+}
+
+async function findUserByEmail(supabaseAdmin: any, targetEmail: string) {
+  const normalized = targetEmail.trim().toLowerCase()
+  const perPage = 1000
+  for (let page = 1; page <= 50; page++) {
+    const { data, error } = await supabaseAdmin.auth.admin.listUsers({ page, perPage })
+    if (error) throw error
+    const users = data?.users ?? []
+    const match = users.find((u: any) => typeof u.email === 'string' && u.email.trim().toLowerCase() === normalized)
+    if (match) return match
+    if (users.length < perPage) break
+  }
+  return null
+}
+
+function isAlreadyRegisteredError(err: any): boolean {
+  const msg = String(err?.message || '').toLowerCase()
+  const code = String(err?.code || '').toLowerCase()
+  return (
+    err?.status === 422 ||
+    code === 'email_exists' ||
+    code === 'user_already_exists' ||
+    msg.includes('already registered') ||
+    msg.includes('already exists') ||
+    msg.includes('already been registered')
+  )
+}
+
 serve(async (req) => {
   const cors = getCorsHeaders(req)
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
 
   try {
     const authHeader = req.headers.get('Authorization')
-    if (!authHeader) throw new Error('Missing Authorization header')
-    const token = authHeader.replace('Bearer ', '')
+    if (!authHeader || !/^Bearer\s+/i.test(authHeader)) {
+      return jsonResponse({ error: 'Missing Authorization header' }, 401, cors)
+    }
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim()
+    if (!token) {
+      return jsonResponse({ error: 'Empty bearer token' }, 401, cors)
+    }
 
     const supabaseAdmin = createClient(
       Deno.env.get('SUPABASE_URL') ?? '',
@@ -32,18 +71,29 @@ serve(async (req) => {
     )
 
     const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(token)
-    if (authError || !user) throw new Error('Unauthorized')
+    if (authError || !user) {
+      return jsonResponse({ error: 'Unauthorized: Invalid or expired session token' }, 401, cors)
+    }
 
-    const role = user.app_metadata?.role
+    let role = (user.app_metadata?.role as string | undefined)?.toUpperCase()
+    if (role !== 'SUPER_ADMIN' && role !== 'ADMIN' && user.email) {
+      const { data: adminRecord } = await supabaseAdmin
+        .from('Admin')
+        .select('role')
+        .ilike('email', user.email)
+        .maybeSingle()
+      if (adminRecord?.role) {
+        role = String(adminRecord.role).toUpperCase()
+      }
+    }
+
     if (role !== 'SUPER_ADMIN' && role !== 'ADMIN') {
-      return new Response(JSON.stringify({ error: 'Forbidden: Requires ADMIN privileges' }), {
-        status: 403,
-        headers: { ...cors, 'Content-Type': 'application/json' },
-      })
+      return jsonResponse({ error: 'Forbidden: Requires ADMIN privileges' }, 403, cors)
     }
 
     const body = await req.json()
     const { action, email, password, courseId, batchName, userId, enrollmentId } = body
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : ''
 
     // Handle student deletion from database and LMS
     if (action === 'delete') {
@@ -58,9 +108,8 @@ serve(async (req) => {
         if (enr?.user_id) targetUserId = enr.user_id
       }
 
-      if (!targetUserId && email) {
-        const { data: { users } } = await supabaseAdmin.auth.admin.listUsers()
-        const found = users?.find((u: any) => u.email?.toLowerCase() === email.toLowerCase())
+      if (!targetUserId && normalizedEmail) {
+        const found = await findUserByEmail(supabaseAdmin, normalizedEmail)
         if (found) targetUserId = found.id
       }
 
@@ -80,61 +129,72 @@ serve(async (req) => {
         }
       }
 
-      return new Response(JSON.stringify({ success: true, message: 'Student and credentials deleted from database' }), {
-        status: 200,
-        headers: { ...cors, 'Content-Type': 'application/json' },
-      })
+      return jsonResponse({ success: true, message: 'Student and credentials deleted from database' }, 200, cors)
     }
 
-    if (!email || !password) {
-      return new Response(JSON.stringify({ error: 'Missing required credentials: email, password' }), {
-        status: 400,
-        headers: { ...cors, 'Content-Type': 'application/json' },
-      })
+    if (!normalizedEmail || !password) {
+      return jsonResponse({ error: 'Missing required credentials: email, password' }, 400, cors)
     }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      return jsonResponse({ error: 'Invalid student email address format' }, 400, cors)
+    }
+
+    if (typeof password !== 'string' || password.length < 6) {
+      return jsonResponse({ error: 'Password must be at least 6 characters long' }, 400, cors)
+    }
+
+    const targetBatch = batchName ? String(batchName).trim() : 'Batch 1'
 
     // 1. Create or retrieve the secure student login
     let targetUserId = ''
     const { data: newAuthUser, error: createError } = await supabaseAdmin.auth.admin.createUser({
-      email,
+      email: normalizedEmail,
       password,
       email_confirm: true,
-      user_metadata: { role: 'STUDENT', is_student: true },
+      app_metadata: { role: 'STUDENT', is_student: true, batch_name: targetBatch },
+      user_metadata: { role: 'STUDENT', is_student: true, batch_name: targetBatch },
     })
 
-    const targetBatch = batchName ? String(batchName).trim() : 'Batch 1'
-
     if (createError) {
-      // If student already exists, find their ID and update password and batch
-      if (createError.message.includes('already registered') || createError.message.includes('already exists') || (createError as any).status === 422) {
-        const { data: { users } } = await supabaseAdmin.auth.admin.listUsers()
-        const existing = users?.find((u: any) => u.email.toLowerCase() === email.toLowerCase())
+      // If student already exists, find their ID across all pages and update password and batch
+      if (isAlreadyRegisteredError(createError)) {
+        const existing = await findUserByEmail(supabaseAdmin, normalizedEmail)
         if (!existing) throw createError
+
+        const existingRole = String(existing.app_metadata?.role || '').toUpperCase()
+        if (existingRole === 'SUPER_ADMIN' || existingRole === 'ADMIN') {
+          return jsonResponse(
+            { error: 'Cannot provision an admin account as a student.' },
+            409,
+            cors
+          )
+        }
+
         targetUserId = existing.id
-        await supabaseAdmin.auth.admin.updateUserById(existing.id, {
+        const { error: updateErr } = await supabaseAdmin.auth.admin.updateUserById(existing.id, {
           password,
           email_confirm: true,
           app_metadata: { role: 'STUDENT', is_student: true, batch_name: targetBatch },
           user_metadata: { role: 'STUDENT', is_student: true, batch_name: targetBatch },
         })
+        if (updateErr) throw updateErr
       } else {
         throw createError
       }
     } else {
       targetUserId = newAuthUser.user.id
-      // Set student metadata with assigned batch
-      await supabaseAdmin.auth.admin.updateUserById(newAuthUser.user.id, { 
-        app_metadata: { role: 'STUDENT', is_student: true, batch_name: targetBatch }, 
-        user_metadata: { role: 'STUDENT', is_student: true, batch_name: targetBatch } 
-      })
     }
-    const { data: existingEnr } = await supabaseAdmin
+
+    const { data: existingEnr, error: enrLookupError } = await supabaseAdmin
       .from('Enrollment')
       .select('id')
       .eq('user_id', targetUserId)
 
+    if (enrLookupError) throw enrLookupError
+
     if (existingEnr && existingEnr.length > 0) {
-      await supabaseAdmin
+      const { error: enrollUpdateError } = await supabaseAdmin
         .from('Enrollment')
         .update({
           course_id: courseId || null,
@@ -142,6 +202,7 @@ serve(async (req) => {
           status: 'ACTIVE',
         })
         .eq('user_id', targetUserId)
+      if (enrollUpdateError) throw enrollUpdateError
     } else {
       const { error: enrollError } = await supabaseAdmin.from('Enrollment').insert({
         user_id: targetUserId,
@@ -152,14 +213,8 @@ serve(async (req) => {
       if (enrollError) throw enrollError
     }
 
-    return new Response(JSON.stringify({ success: true, userId: targetUserId }), {
-      status: 200,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-    })
+    return jsonResponse({ success: true, userId: targetUserId }, 200, cors)
   } catch (error: any) {
-    return new Response(JSON.stringify({ error: error.message }), {
-      status: 400,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-    })
+    return jsonResponse({ error: error?.message || 'Provisioning failed' }, 400, cors)
   }
 })

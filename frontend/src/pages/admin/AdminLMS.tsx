@@ -93,6 +93,38 @@ export default function AdminLMS() {
     return enrollments.filter(e => (e.batch_name || 'Batch 1').trim().toLowerCase() === filterNorm);
   }, [enrollments, selectedBatchFilter]);
 
+  const getActiveSession = async () => {
+    const { data: { session } } = await supabase.auth.getSession();
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    if (session && session.expires_at && session.expires_at - nowSeconds > 60) {
+      return session;
+    }
+    const { data: refreshed } = await supabase.auth.refreshSession();
+    return refreshed.session || session;
+  };
+
+  const callEdgeFunction = async (functionName: string, payload: Record<string, unknown>, accessToken: string) => {
+    const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/${functionName}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${accessToken}`,
+        'apikey': import.meta.env.VITE_SUPABASE_ANON_KEY,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  };
+
+  const escapeHtml = (value: string) =>
+    value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
   const handleRemoveEnrollment = async (student: any) => {
     const studentEmail = student.student_email || 'this student';
     if (!window.confirm(`Are you sure you want to permanently delete ${studentEmail} from both the LMS and the database? This cannot be undone.`)) {
@@ -109,22 +141,19 @@ export default function AdminLMS() {
       // 1. Delete user from auth.users, Enrollment, and User via Edge Function with service-role
       let deletedViaEdge = false;
       try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session) {
-          const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/provision-student`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${session.access_token}`
-            },
-            body: JSON.stringify({
+        const session = await getActiveSession();
+        if (session?.access_token) {
+          const { ok } = await callEdgeFunction(
+            'provision-student',
+            {
               action: 'delete',
               enrollmentId,
               userId,
               email: student.student_email
-            })
-          });
-          if (res.ok) {
+            },
+            session.access_token
+          );
+          if (ok) {
             deletedViaEdge = true;
           }
         }
@@ -189,28 +218,27 @@ export default function AdminLMS() {
     setStatus('');
 
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) throw new Error("No active admin session");
+      const normalizedEmail = email.trim().toLowerCase();
+      if (!normalizedEmail) throw new Error('Student email is required');
 
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/provision-student`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session.access_token}`
-        },
-        body: JSON.stringify({
-          email,
+      const session = await getActiveSession();
+      if (!session?.access_token) throw new Error('No active admin session. Please log in again.');
+
+      const targetBatch = batchName.trim() || 'Batch 1';
+
+      const { ok, status: httpStatus, data } = await callEdgeFunction(
+        'provision-student',
+        {
+          email: normalizedEmail,
           password,
           courseId: selectedCourse || null,
-          batchName: batchName.trim() || 'Batch 1'
-        })
-      });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to create student');
+          batchName: targetBatch
+        },
+        session.access_token
+      );
+      if (!ok) throw new Error(data.error || `Failed to create student (HTTP ${httpStatus})`);
 
       const targetUserId = data.userId || data.user?.id;
-      const targetBatch = batchName.trim() || 'Batch 1';
 
       // Guarantee batch_name directly in Supabase table
       try {
@@ -256,14 +284,13 @@ export default function AdminLMS() {
         console.warn('Direct enrollment sync note:', enrErr);
       }
 
-      setStatus(`Provisioned for ${targetBatch}! Sending welcome email to ${email}...`);
+      setStatus(`Provisioned for ${targetBatch}! Sending welcome email to ${normalizedEmail}...`);
 
       try {
-        await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/send-email`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session.access_token}` },
-          body: JSON.stringify({
-            to: email,
+        const { ok: mailOk, status: mailStatus, data: mailData } = await callEdgeFunction(
+          'send-email',
+          {
+            to: normalizedEmail,
             subject: 'Welcome to the Reddix Robotics Learning Portal!',
             html: `
               <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
@@ -271,18 +298,22 @@ export default function AdminLMS() {
                 <p>Your student portal account has been created successfully.</p>
                 <div style="background-color: #f3f4f6; padding: 15px; border-radius: 8px; margin: 20px 0;">
                   <p><strong>Login URL:</strong> <a href="https://reddixrobotics.com/login?redirect=%2Fportal">reddixrobotics.com/login</a></p>
-                  <p><strong>Email:</strong> ${email}</p>
-                  <p><strong>Password:</strong> ${password}</p>
+                  <p><strong>Email:</strong> ${escapeHtml(normalizedEmail)}</p>
+                  <p><strong>Password:</strong> ${escapeHtml(password)}</p>
                 </div>
                 <p>Please log in using the credentials above to access your assigned course and recordings.</p>
                 <p>Best regards,<br/>The Reddix Robotics Team</p>
               </div>
             `
-          })
-        });
-        setStatus(`Success! Account created for ${batchName} and email sent to ${email}`);
-      } catch (mailErr) {
-        setStatus(`Success, but failed to send email. Provide credentials manually: ${password} (${batchName})`);
+          },
+          session.access_token
+        );
+        if (!mailOk || mailData?.success === false) {
+          throw new Error(mailData?.error || `Email service returned HTTP ${mailStatus}`);
+        }
+        setStatus(`Success! Account created for ${targetBatch} and email sent to ${normalizedEmail}`);
+      } catch (mailErr: any) {
+        setStatus(`Account created for ${targetBatch}, but failed to send email (${mailErr?.message || 'Email error'}). Provide credentials manually — Email: ${normalizedEmail} | Password: ${password}`);
       }
 
       setEmail('');
@@ -372,7 +403,7 @@ export default function AdminLMS() {
             </button>
 
             {status && (
-              <div className={`p-4 mt-4 rounded-lg text-sm ${status.includes('Error') || status.includes('Failed') ? 'bg-red-500/10 text-red-400' : 'bg-green-500/10 text-green-400'}`}>
+              <div className={`p-4 mt-4 rounded-lg text-sm ${status.includes('Error') || status.includes('Failed') ? 'bg-red-500/10 text-red-400' : status.includes('failed to send email') ? 'bg-amber-500/10 text-amber-400' : 'bg-green-500/10 text-green-400'}`}>
                 {status}
               </div>
             )}
