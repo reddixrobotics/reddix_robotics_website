@@ -1,5 +1,6 @@
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import nodemailer from 'npm:nodemailer@6.9.15'
 
 const allowedOrigins = [
   'https://reddixrobotics.com',
@@ -257,6 +258,135 @@ async function insertEmailHistory(supabaseAdmin: any, record: Record<string, unk
   }
 }
 
+interface MailAttachment {
+  filename: string
+  contentBase64: string
+}
+
+type MailSendResult =
+  | { ok: true; messageId: string | null }
+  | { ok: false; status: number; error: string }
+
+async function sendMailWithConfiguredProvider(params: {
+  to: string
+  subject: string
+  html?: string
+  text?: string
+  attachment?: MailAttachment
+}): Promise<MailSendResult> {
+  const smtpUser = (
+    Deno.env.get('SMTP_USER') ||
+    Deno.env.get('GMAIL_USER') ||
+    Deno.env.get('EMAIL_USER') ||
+    ''
+  ).trim()
+  const smtpPassRaw =
+    Deno.env.get('SMTP_PASS') ||
+    Deno.env.get('GMAIL_APP_PASSWORD') ||
+    Deno.env.get('EMAIL_PASS') ||
+    ''
+  const smtpPass = smtpPassRaw.replace(/\s+/g, '')
+
+  // Prefer Gmail / custom SMTP when configured (does not require domain DNS verification)
+  if (smtpUser && smtpPass) {
+    try {
+      const smtpHost = (Deno.env.get('SMTP_HOST') || 'smtp.gmail.com').trim()
+      const smtpPort = Number(Deno.env.get('SMTP_PORT') || '465')
+      const smtpFrom = (Deno.env.get('SMTP_FROM_EMAIL') || `Reddix Robotics <${smtpUser}>`).trim()
+
+      const transporter = nodemailer.createTransport({
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpPort === 465,
+        auth: {
+          user: smtpUser,
+          pass: smtpPass,
+        },
+      })
+
+      const info = await transporter.sendMail({
+        from: smtpFrom,
+        to: params.to,
+        replyTo: 'reddixrobotics@gmail.com',
+        subject: params.subject,
+        html: params.html || params.text,
+        text: params.text,
+        attachments: params.attachment
+          ? [
+              {
+                filename: params.attachment.filename,
+                content: params.attachment.contentBase64,
+                encoding: 'base64',
+                contentType: 'application/pdf',
+              },
+            ]
+          : undefined,
+      })
+
+      return { ok: true, messageId: info?.messageId || null }
+    } catch (smtpErr: any) {
+      return {
+        ok: false,
+        status: 502,
+        error: smtpErr?.message || 'SMTP email delivery failed',
+      }
+    }
+  }
+
+  const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY')
+  if (!RESEND_API_KEY) {
+    return {
+      ok: false,
+      status: 503,
+      error:
+        'Email service is not configured. Please add SMTP_USER & SMTP_PASS (Gmail App Password) or RESEND_API_KEY to Supabase Edge Function Secrets.',
+    }
+  }
+
+  const fromEmail = Deno.env.get('RESEND_FROM_EMAIL') || 'Reddix Robotics <noreply@reddixrobotics.com>'
+  const resendPayload: Record<string, unknown> = {
+    from: fromEmail,
+    to: [params.to],
+    reply_to: 'reddixrobotics@gmail.com',
+    subject: params.subject,
+    html: params.html || params.text,
+    text: params.text,
+  }
+
+  if (params.attachment) {
+    resendPayload.attachments = [
+      {
+        filename: params.attachment.filename,
+        content: params.attachment.contentBase64,
+      },
+    ]
+  }
+
+  const resendRes = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${RESEND_API_KEY}`,
+    },
+    body: JSON.stringify(resendPayload),
+  })
+
+  if (!resendRes.ok) {
+    const providerErrText = await resendRes.text()
+    let readableError = providerErrText
+    try {
+      const parsedErr = JSON.parse(providerErrText)
+      readableError = parsedErr.message || parsedErr.error || providerErrText
+    } catch {
+      // keep raw text
+    }
+    return { ok: false, status: 502, error: readableError }
+  }
+
+  const resendData = await resendRes.json()
+  return { ok: true, messageId: resendData?.id || null }
+}
+
 serve(async (req) => {
   const cors = getCorsHeaders(req)
   if (req.method === 'OPTIONS') {
@@ -458,76 +588,18 @@ serve(async (req) => {
         attachmentFilename: attachmentFilename || undefined,
       })
 
-      const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY')
-      if (!RESEND_API_KEY) {
-        const failedLog = await insertEmailHistory(supabaseAdmin, {
-          id: `eml_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-          applicationId,
-          candidateName,
-          candidateEmail,
-          roleTitle,
-          emailType,
-          subject,
-          bodyText,
-          bodyHtml,
-          attachmentFilename,
-          attachmentPath,
-          attachmentSize,
-          status: 'FAILED',
-          errorMessage: 'Email service not configured: RESEND_API_KEY secret is missing in Supabase Edge Functions.',
-          sentByAdminId: authCheck.user.id,
-          sentByAdminEmail: authCheck.user.email || '',
-          createdAt: new Date().toISOString(),
-        })
-        return jsonResponse(
-          {
-            success: false,
-            error: 'Email service is not configured. Please add RESEND_API_KEY to Supabase Edge Function Secrets.',
-            historyRecord: failedLog,
-          },
-          503,
-          cors
-        )
-      }
-
-      const fromEmail = Deno.env.get('RESEND_FROM_EMAIL') || 'Reddix Robotics <noreply@reddixrobotics.com>'
-      const resendPayload: Record<string, unknown> = {
-        from: fromEmail,
-        to: [candidateEmail],
-        reply_to: 'reddixrobotics@gmail.com',
+      const sendResult = await sendMailWithConfiguredProvider({
+        to: candidateEmail,
         subject,
         html: bodyHtml,
         text: bodyText,
-      }
-
-      if (emailType === 'OFFER' && attachmentBase64 && attachmentFilename) {
-        resendPayload.attachments = [
-          {
-            filename: attachmentFilename,
-            content: attachmentBase64,
-          },
-        ]
-      }
-
-      const resendRes = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${RESEND_API_KEY}`,
-        },
-        body: JSON.stringify(resendPayload),
+        attachment:
+          emailType === 'OFFER' && attachmentBase64 && attachmentFilename
+            ? { filename: attachmentFilename, contentBase64: attachmentBase64 }
+            : undefined,
       })
 
-      if (!resendRes.ok) {
-        const providerErrText = await resendRes.text()
-        let readableError = providerErrText
-        try {
-          const parsedErr = JSON.parse(providerErrText)
-          readableError = parsedErr.message || parsedErr.error || providerErrText
-        } catch {
-          // keep raw text
-        }
-
+      if (!sendResult.ok) {
         const failedLog = await insertEmailHistory(supabaseAdmin, {
           id: `eml_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
           applicationId,
@@ -542,7 +614,10 @@ serve(async (req) => {
           attachmentPath,
           attachmentSize,
           status: 'FAILED',
-          errorMessage: `Email provider rejected delivery: ${readableError}`,
+          errorMessage:
+            sendResult.status === 503
+              ? sendResult.error
+              : `Email provider rejected delivery: ${sendResult.error}`,
           sentByAdminId: authCheck.user.id,
           sentByAdminEmail: authCheck.user.email || '',
           createdAt: new Date().toISOString(),
@@ -551,15 +626,18 @@ serve(async (req) => {
         return jsonResponse(
           {
             success: false,
-            error: `Email delivery failed: ${readableError}`,
+            error:
+              sendResult.status === 503
+                ? sendResult.error
+                : `Email delivery failed: ${sendResult.error}`,
             historyRecord: failedLog,
           },
-          502,
+          sendResult.status,
           cors
         )
       }
 
-      const resendData = await resendRes.json()
+      const providerMessageId = sendResult.messageId
       const nowIso = new Date().toISOString()
 
       // Record successful email send in history
@@ -577,7 +655,7 @@ serve(async (req) => {
         attachmentPath,
         attachmentSize,
         status: 'SENT',
-        providerMessageId: resendData.id || null,
+        providerMessageId,
         errorMessage: null,
         sentByAdminId: authCheck.user.id,
         sentByAdminEmail: authCheck.user.email || '',
@@ -607,7 +685,7 @@ serve(async (req) => {
       return jsonResponse(
         {
           success: true,
-          messageId: resendData.id,
+          messageId: providerMessageId,
           updatedStatus: targetDbStatus,
           historyRecord,
         },
@@ -664,42 +742,20 @@ serve(async (req) => {
       }
     }
 
-    const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY')
-    if (!RESEND_API_KEY) {
-      return jsonResponse(
-        {
-          success: false,
-          error: 'Email service is not configured. Please add RESEND_API_KEY to Supabase Edge Function Secrets.',
-        },
-        503,
-        cors
-      )
-    }
-
-    const fromEmail = Deno.env.get('RESEND_FROM_EMAIL') || 'Reddix Robotics <noreply@reddixrobotics.com>'
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${RESEND_API_KEY}`,
-      },
-      body: JSON.stringify({
-        from: fromEmail,
-        to,
-        reply_to: 'reddixrobotics@gmail.com',
-        subject,
-        html: html || text,
-        text,
-      }),
+    const sendResult = await sendMailWithConfiguredProvider({
+      to,
+      subject,
+      html,
+      text,
     })
 
-    if (!res.ok) {
-      const errText = await res.text()
-      return jsonResponse({ success: false, error: `Email provider error: ${errText}` }, 502, cors)
+    if (!sendResult.ok) {
+      const errorMessage =
+        sendResult.status === 503 ? sendResult.error : `Email provider error: ${sendResult.error}`
+      return jsonResponse({ success: false, error: errorMessage }, sendResult.status, cors)
     }
 
-    const data = await res.json()
-    return jsonResponse({ success: true, id: data.id }, 200, cors)
+    return jsonResponse({ success: true, id: sendResult.messageId }, 200, cors)
   } catch (error: any) {
     return jsonResponse({ success: false, error: error.message || 'Internal error' }, 400, cors)
   }
